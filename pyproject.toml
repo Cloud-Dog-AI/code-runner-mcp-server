@@ -1,0 +1,77 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "code-runner-mcp-server"
+version = "0.1.0"
+description = "Code Runner MCP Server — sandboxed code generation and execution service."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+license = { text = "Apache-2.0" }
+authors = [
+  { name = "Cloud-Dog, Viewdeck Engineering Limited" }
+]
+dependencies = [
+    # Platform packages
+    "cloud-dog-config==0.3.5",
+    "cloud-dog-logging==0.4.1",
+    "cloud-dog-api-kit==0.14.1",
+    "cloud-dog-idam==0.5.4",
+    "cloud-dog-llm==0.4.1",
+    "cloud-dog-db==0.3.3",
+    "cloud-dog-jobs==0.4.4",
+    "cloud-dog-cache==0.2.3",
+    "cloud-dog-storage==0.1.8",
+
+    # Runtime
+    "fastapi>=0.68.0",
+    "uvicorn>=0.15.0",
+    "pydantic>=2.0.0",
+    "httpx>=0.24",
+    "openai>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "httpx>=0.24",
+    "openai>=1.0",
+    "playwright>=1.52",
+    "ruff>=0.1.0",
+    "pytest-playwright>=0.7",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+markers = [
+    "QT: Quick test",
+    "UT: Unit test",
+    "ST: System test",
+    "IT: Integration test",
+    "AT: Acceptance test",
+    "api: REST API surface",
+    "mcp: MCP surface",
+    "a2a: A2A surface",
+    "webui: WebUI surface",
+    "cli: CLI surface",
+    "internal: Internal",
+    "negative: Negative flow",
+    "probe: Probe (orphan, exempt from req)",
+    "slow: Long-running",
+    "llm: LLM endpoint required",
+    "external: External service",
+    "flaky: Known-flaky",
+    "docker: Requires a real Docker daemon (SANDBOX_DOCKER_HOST)",
+    "req(*ids): Bind to REQ-IDs",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120

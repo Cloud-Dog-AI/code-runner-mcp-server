@@ -1,0 +1,194 @@
+# code-runner-mcp-server defaults
+# Non-secret runtime settings. Secret values resolved via cloud_dog_config from Vault/env.
+
+# Deploy-time environment selector (dev|preprod|prod). Declared here so the deployment's
+# CLOUD_DOG_ENV env var is picked up by cloud_dog_config precedence (RULES §1.4.1 — no direct
+# os.environ read in src/). Empty default falls through to service.environment then "dev".
+CLOUD_DOG_ENV: ""
+
+service:
+  name: code-runner-mcp-server
+  application: code-runner-mcp-server
+  version: "0.1.0"
+  # Baked from the canonical main commit at sanctioned image-build time.
+  source_revision: "unknown"
+
+api_server:
+  host: "0.0.0.0"
+  port: 8090
+  apikey: ""
+  user_apikey: ""
+  readonly_apikey: ""
+
+web_server:
+  host: "0.0.0.0"
+  port: 8091
+  base_path: ""
+  proxy_timeout_seconds: 480
+  username: ""
+  password: ""
+  user_username: "operator"
+  user_password: ""
+  readonly_username: "read-only"
+  readonly_password: ""
+  session_ttl_seconds: 3600
+
+mcp_server:
+  host: "0.0.0.0"
+  port: 8092
+
+a2a_server:
+  host: "0.0.0.0"
+  port: 8093
+
+sandbox:
+  provider: "local_docker"
+  docker_host: ""
+  cpu_limit: 1
+  memory_limit: "512m"
+  disk_limit: "100m"
+  timeout_seconds: 30
+  max_timeout_seconds: 300
+  max_concurrent: 4
+  max_output_bytes: 1048576
+  network_access: false
+  # Hardened sandbox runtimes — /sandbox is owned by the non-root sandbox user (1000) so
+  # code can write its CWD + receive injected files (1207). Plain python:3.12-slim /
+  # node:20-slim have a root-owned /sandbox and MUST NOT be used (app._resolve_sandbox_image).
+  # Sandbox runtime registry is config-driven and has NO committed internal default:
+  # deployments MUST set CODE_RUNNER__SANDBOX_REGISTRY to the registry that publishes
+  # the hardened code-sandbox images (empty here resolves to a bare image name).
+  python_image: "${CODE_RUNNER__SANDBOX_REGISTRY || ''}/code-sandbox-python:3.12-w28r3020"
+  node_image: "${CODE_RUNNER__SANDBOX_REGISTRY || ''}/code-sandbox-node:20"
+  # Optional operator-owned, read-only faster-whisper model cache. The service
+  # validates this as an absolute /opt/llms path and never exposes it to callers.
+  whisper_model_host_path: ""
+  api_allowlist: []
+  # W28I-1235 sandbox hardening (CR-DEF-001..007). Secure defaults; tune only with care.
+  # CR-DEF-001 seccomp + no-new-privileges. Path resolves to the package seccomp dir.
+  seccomp_profile: "code-sandbox.json"
+  no_new_privileges: true
+  apparmor_profile: ""
+  # CR-DEF-002 fork-bomb / fd / process fences. pids_limit (cgroup, per-container) is the
+  # authoritative fork-bomb fence. ulimit_nproc (RLIMIT_NPROC) is host-UID-global, so it is
+  # OFF (0) by default and should be enabled only on a dedicated sandbox host.
+  pids_limit: 256
+  ulimit_nofile: 256
+  ulimit_nproc: 0
+  # CR-DEF-005 capability + IPC isolation.
+  cap_drop_all: true
+  ipc_private: true
+  # CR-DEF-004 runtime-agnostic egress. Deny-all (network=none) by default; egress only
+  # when BOTH an operator forward proxy URL and a reachable docker network are set.
+  network_default_none: true
+  egress_proxy_url: ""
+  egress_network: ""
+  egress_no_proxy: "localhost,127.0.0.1"
+  # CR-DEF-003 PS-99 output leakage scan + redaction.
+  output_secret_scan: true
+  redact_internal_hosts: false
+  # CR-DEF-007 image signature/provenance. OFF until code-sandbox-* images are cosign-signed
+  # (image signing is an infra/publication action — recorded design blocker). Fail-closed
+  # when enabled: set verify_image_signature=true + cosign_public_key (or keyless identity).
+  verify_image_signature: false
+  cosign_public_key: ""
+  cosign_identity: ""
+  cosign_oidc_issuer: ""
+  cosign_bin: "cosign"
+  # CR-DEF-006 minimal pre-exec gate (size cap always enforced; pattern deny optional).
+  pre_exec_gate: true
+  pre_exec_block_patterns: false
+  max_code_bytes: 1048576
+
+generation:
+  default_language: "python"
+  max_code_length: 50000
+  temperature: 0.2
+
+# LLM config (NF1.6). Values are supplied by the deploy environment, e.g.
+#   CLOUD_DOG__LLM__BASE_URL=<ollama-base-url>
+#   CLOUD_DOG__LLM__MODEL=<model-name>
+#   CLOUD_DOG__LLM__FALLBACK_BASE_URL=<ollama-fallback-base-url>
+# Empty here -> FakeCodeGenerator (dev/test only); set via env for preprod/prod.
+llm:
+  provider: "ollama"
+  base_url: ""
+  fallback_base_url: ""
+  model: ""
+  api_key: ""
+  timeout_seconds: 360
+  allow_fake_generator: false
+
+code_runner:
+  ui_dist: "ui/dist"
+  # Browser-facing public origin for runtime-config.js (RULES §1.4.1 — resolved via
+  # cloud_dog_config, env CLOUD_DOG__CODE_RUNNER__PUBLIC_ORIGIN). Empty -> derive from
+  # forwarded request headers.
+  public_origin: ""
+
+# W28I-1240 — allowlisted programme-service egress (CR-EGRESS-001..013).
+# DEFAULT-DENY: `enabled: false` and no services means executed workloads cannot reach any
+# network endpoint (the sandbox itself stays network=none regardless). Operators turn this
+# on and populate the allowlist via config/env/Vault in the deploy environment. There are NO
+# hardcoded FQDNs/URLs/keys here — every service base_url + credential comes from config.
+#
+# Service-level allowlist (the master set — profiles can only NARROW it):
+#   egress.services: a list of confirmed programme-service endpoints, each:
+#     id                 stable service id a caller addresses (never a URL)
+#     base_url           resolved from config/env/Vault, e.g. ${CODE_RUNNER__EGRESS__SVC_X_URL}
+#     methods            [GET, POST, ...]
+#     path_patterns      ["/api/v1/health", "/api/v1/search", "/api/v1/**"] (glob; * seg, ** cross)
+#     auth_mode          none | api_key | bearer
+#     auth_config_key    cloud_dog_config key that resolves the credential (never inline)
+#     auth_header        header name for api_key mode (default X-API-Key)
+#     max_request_bytes / max_response_bytes / timeout_seconds / rate_limit_per_minute
+#     allow_redirects    default false (cross-host redirects are always denied)
+# Profile-level narrowing (a profile SELECTS a subset and may narrow methods/paths only):
+#   egress.profiles.<name>.services.<id>: { methods?: [...], path_patterns?: [...] }
+#   egress.profiles.<name>.require_permission: true  -> caller also needs code:egress:profile:<name>
+egress:
+  enabled: false
+  # TLS verification for outbound calls. Internal programme services sit behind the platform
+  # ICAP proxy with a self-signed corporate CA (PLATFORM-TLS-PROXY-GUIDANCE / AGENT-LESSONS
+  # §6.85). Set false when the runtime does not already trust that CA for the target hosts.
+  verify_tls: true
+  max_concurrent: 4
+  default_timeout_seconds: 10
+  default_rate_limit_per_minute: 60
+  default_max_request_bytes: 1048576
+  default_max_response_bytes: 4194304
+  services: []
+  profiles: {}
+
+jobs:
+  enabled: true
+  queue_name: "code-runner"
+  database_url: "sqlite:///database/jobs.db"
+  # CR-01: bounded ceiling for a 2 MiB media file plus base64/JSON overhead.
+  payload_max_bytes: 5242880
+
+cache:
+  enabled: true
+  backend: "sqlite"
+  ttl_seconds: 3600
+  max_entries: 1000
+
+logging:
+  level: "INFO"
+  mask_keys:
+    - "api_key"
+    - "password"
+    - "secret"
+    - "token"
+    - "authorization"
+
+# Canonical cloud_dog_logging configuration. Both streams are platform-owned
+# JSONL sinks; the WebUI query surface reads these configured paths directly.
+log:
+  level: "INFO"
+  format: "json"
+  app_log: "logs/application.log.jsonl"
+  audit_log: "logs/audit.log.jsonl"
+  console: true
+  integrity:
+    enabled: true
