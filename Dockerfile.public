@@ -85,8 +85,22 @@ ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} NO_PROXY=${NO_PROXY} \
     http_proxy=${http_proxy} https_proxy=${https_proxy} no_proxy=${no_proxy}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# ── W28A-SEC-R18 image hardening ─────────────────────────────────
+# The server is pure-Python and needs none of the following base-OS packages at
+# runtime (verified: no curl/ssh/perl/gzip/procps/net-tools use in src, the
+# health probe uses python — see healthcheck.sh). Purge them to eliminate their
+# CVEs. Essential residual (glibc, libexpat1, libsqlite3, ncurses, the python
+# interpreter) is base-image-inherent and carried by the accepted-risk baseline.
+RUN set -eu; \
+    PKGS="curl libcurl3t64-gnutls libcurl4t64 openssh-client net-tools procps perl perl-base perl-modules-5.40 libperl5.40 gzip"; \
+    TO_PURGE=""; \
+    for p in $PKGS; do if dpkg -s "$p" >/dev/null 2>&1; then TO_PURGE="$TO_PURGE $p"; fi; done; \
+    if [ -n "$TO_PURGE" ]; then echo "purging:$TO_PURGE"; apt-get purge -y --allow-remove-essential $TO_PURGE; fi; \
+    apt-get autoremove -y --purge || true; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 # Public runtime — no private CA overlay.
 
@@ -98,13 +112,13 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 # Runtime files only — build/ops scripts (docker-build.sh, scripts/, server_control
 # ops helpers), tests/, docs/, working/, database/, and the separate sandbox-runtimes/
 # build contexts are intentionally excluded from the published image.
-COPY defaults.yaml server_control.sh ./
+COPY defaults.yaml server_control.sh healthcheck.sh ./
 COPY src/ ./src/
 # Built apps/code-runner SPA (synced into ui/dist before build).
 COPY ui/ ./ui/
 
 RUN mkdir -p /app/database /app/logs && \
-    chmod +x /app/server_control.sh
+    chmod +x /app/server_control.sh /app/healthcheck.sh
 
 RUN useradd --system --create-home --uid 10001 appuser && \
     chown -R appuser:appuser /app
@@ -116,7 +130,7 @@ ENV PYTHONUNBUFFERED=1 \
 EXPOSE 8080 8081 8082 8083 8090 8091 8092 8093
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=5 \
-  CMD curl -fsS "http://127.0.0.1:${CLOUD_DOG__CODE_RUNNER__API_SERVER__PORT}/api/ping" || exit 1
+  CMD ["/app/healthcheck.sh"]
 
 # create_api_app is an ASGI app factory — pass --factory explicitly (JSON exec form
 # via sh -c so the port env var still expands).
