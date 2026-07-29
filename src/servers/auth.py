@@ -28,6 +28,7 @@ from cloud_dog_idam.api_keys.manager import ApiKey, hash_api_key
 # other path are SPA/static and served publicly (W28I-1217).
 _API_PREFIXES: tuple[str, ...] = (
     "/api", "/mcp", "/a2a", "/v1",
+    "/.well-known",
     "/webapi", "/webmcp", "/weba2a", "/webapi-openapi.json", "/webapi-docs",
     "/health", "/ready", "/live", "/status", "/docs", "/redoc", "/openapi.json",
 )
@@ -115,6 +116,7 @@ _KEY_OWNERS: tuple[tuple[str, str], ...] = (
     ("admin", "code-admin"),
     ("user", "code-user"),
     ("read-only", "code-viewer"),
+    ("restricted", "code-restricted"),
 )
 _OWNER_ROLES = {
     # The administrative identity also holds the canonical cross-cutting audit
@@ -122,6 +124,7 @@ _OWNER_ROLES = {
     "code-admin": ("code.admin", "audit-log"),
     "code-user": ("code.user",),
     "code-viewer": ("code.viewer",),
+    "code-restricted": ("restricted",),
 }
 
 # Paths open to anonymous access (no authentication). Includes the bespoke health
@@ -136,7 +139,6 @@ OPEN_PATHS: frozenset[str] = frozenset(
         "/api/ping",
         "/mcp/health",
         "/a2a/health",
-        "/.well-known/agent.json",
         "/health",
         "/ready",
         "/live",
@@ -272,6 +274,7 @@ def build_auth_runtime(
     admin_key: str = "",
     user_key: str = "",
     readonly_key: str = "",
+    restricted_key: str = "",
 ) -> AuthRuntime:
     """Build APIKeyManager + RBACEngine seeded from configured API keys."""
     manager = APIKeyManager()
@@ -282,7 +285,13 @@ def build_auth_runtime(
     # D-NO-BASELINE-1); role_overlay= preserves the undeletable baseline grants.
     rbac = RBACEngine(role_overlay={role: set(perms) for role, perms in ROLE_PERMISSIONS.items()})
     # "readonly" is accepted as an alias for "read-only" (CBD-02 alias-safe).
-    keys = {"admin": admin_key, "user": user_key, "read-only": readonly_key, "readonly": readonly_key}
+    keys = {
+        "admin": admin_key,
+        "user": user_key,
+        "read-only": readonly_key,
+        "readonly": readonly_key,
+        "restricted": restricted_key,
+    }
     for slot, owner_id in _KEY_OWNERS:
         raw = (keys.get(slot) or "").strip()
         if not raw:

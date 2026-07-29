@@ -13,12 +13,17 @@ service:
   # Baked from the canonical main commit at sanctioned image-build time.
   source_revision: "unknown"
 
+database:
+  dialect: sqlite
+  database: ./database/code_runner.db
+
 api_server:
   host: "0.0.0.0"
   port: 8090
   apikey: ""
   user_apikey: ""
   readonly_apikey: ""
+  restricted_apikey: ""
 
 web_server:
   host: "0.0.0.0"

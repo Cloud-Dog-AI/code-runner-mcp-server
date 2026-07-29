@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import secrets
 
-from .hardening import HardeningPolicy
-from .local_docker import _DEFAULT_NODE_IMAGE, _DEFAULT_PYTHON_IMAGE, LocalDockerSandbox
+from src.config.loader import load_runtime_config
+
+from .hardening import HardeningPolicy, policy_from_config
+from .local_docker import LocalDockerSandbox
 from .provider import SandboxConfig, SandboxSecurityError
 
 
@@ -27,8 +29,8 @@ class RemoteDockerSandboxProvider:
         self,
         *,
         docker_host: str,
-        python_image: str = _DEFAULT_PYTHON_IMAGE,
-        node_image: str = _DEFAULT_NODE_IMAGE,
+        python_image: str | None = None,
+        node_image: str | None = None,
         policy: HardeningPolicy | None = None,
     ) -> None:
         if not docker_host or not docker_host.strip():
@@ -36,10 +38,11 @@ class RemoteDockerSandboxProvider:
                 "RemoteDockerSandboxProvider requires a remote docker_host (e.g. tcp://sandbox-host:2375)"
             )
         self.docker_host = docker_host.strip()
-        self.python_image = python_image
-        self.node_image = node_image
-        # W28I-1235: enforced runtime hardening policy applied to every remote sandbox.
-        self.policy = policy or HardeningPolicy()
+        config = load_runtime_config().sandbox
+        self.python_image = config.python_image if python_image is None else python_image
+        self.node_image = config.node_image if node_image is None else node_image
+        # Enforced policy comes from the same typed configuration authority.
+        self.policy = policy or policy_from_config(config.model_dump())
         self._active: dict[str, RemoteDockerSandbox] = {}
 
     async def create(self, config: SandboxConfig) -> RemoteDockerSandbox:

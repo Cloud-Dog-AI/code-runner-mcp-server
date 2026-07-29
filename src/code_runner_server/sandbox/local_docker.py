@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -11,9 +10,11 @@ from typing import TYPE_CHECKING, Any
 
 from ..security.output_scan import scan_and_redact
 from ..security.provenance import verify_image_provenance
+from src.config.loader import load_runtime_config
 from .hardening import (
     HardeningPolicy,
     egress_proxy_env,
+    policy_from_config,
     security_host_config,
 )
 from .provider import ExecutionResult, SandboxConfig, SandboxSecurityError
@@ -22,25 +23,24 @@ if TYPE_CHECKING:
     import httpx
 
 _SANDBOX_WORKDIR = "/sandbox"
-
-# Hardened sandbox runtime images (non-root sandbox:1000, /sandbox workdir). Built from
-# sandbox-runtimes/ and published to a sandbox registry; the sandbox host pre-pulls them
-# (deploy) and the provider self-heals via _docker_ensure_image if one is missing.
-#
-# No internal registry host is committed here. The sandbox runtime images live in an
-# operator-configured registry supplied at runtime.
-_DEFAULT_SANDBOX_REGISTRY = ""
-
-# The registry host/path is config-driven and supplied by the operator at runtime. The
-# effective value normally comes from defaults.yaml (sandbox.python_image / node_image,
-# which expand CODE_RUNNER__SANDBOX_REGISTRY); these module constants are only the
-# code-level fallback used by _resolve_sandbox_image when nothing is configured. The
-# committed default registry is EMPTY (non-internal), so deployments MUST set
-# CODE_RUNNER__SANDBOX_REGISTRY to the registry that publishes the hardened images.
-_SANDBOX_REGISTRY = os.getenv("CODE_RUNNER__SANDBOX_REGISTRY", "") or _DEFAULT_SANDBOX_REGISTRY
-_DEFAULT_PYTHON_IMAGE = f"{_SANDBOX_REGISTRY}/code-sandbox-python:3.12-w28r3020"
-_DEFAULT_NODE_IMAGE = f"{_SANDBOX_REGISTRY}/code-sandbox-node:20"
 _WHISPER_MODEL_TARGET = "/opt/models/faster-whisper-base"
+
+
+def _sandbox_runtime_config():
+    """Return the typed sandbox section from the single runtime authority."""
+    return load_runtime_config().sandbox
+
+
+def _default_python_image() -> str:
+    return _sandbox_runtime_config().python_image
+
+
+def _default_node_image() -> str:
+    return _sandbox_runtime_config().node_image
+
+
+def _default_hardening_policy() -> HardeningPolicy:
+    return policy_from_config(_sandbox_runtime_config().model_dump())
 
 
 @dataclass
@@ -55,13 +55,13 @@ class LocalDockerSandbox:
     sandbox_id: str = ""
     config: SandboxConfig = field(default_factory=SandboxConfig)
     docker_host: str = ""
-    python_image: str = _DEFAULT_PYTHON_IMAGE
-    node_image: str = _DEFAULT_NODE_IMAGE
+    python_image: str = field(default_factory=_default_python_image)
+    node_image: str = field(default_factory=_default_node_image)
     whisper_model_host_path: str = ""
     # W28I-1235 CR-DEF-001/002/004/005: enforced runtime hardening policy (seccomp,
     # no-new-privileges, cap-drop=ALL, pids/ulimit, ipc=private, network=none default).
     # Provider-level, NOT user-settable via SandboxConfig — user code cannot weaken it.
-    policy: HardeningPolicy = field(default_factory=HardeningPolicy)
+    policy: HardeningPolicy = field(default_factory=_default_hardening_policy)
     # F6/F8: shared storage for overflow stdout + extracted artefacts (one backend per
     # deployment, reused across all runs/variants — not one per run).
     storage_io: Any = None
@@ -519,18 +519,23 @@ class LocalDockerSandboxProvider:
     def __init__(
         self,
         *,
-        docker_host: str = "",
-        python_image: str = _DEFAULT_PYTHON_IMAGE,
-        node_image: str = _DEFAULT_NODE_IMAGE,
-        whisper_model_host_path: str = "",
+        docker_host: str | None = None,
+        python_image: str | None = None,
+        node_image: str | None = None,
+        whisper_model_host_path: str | None = None,
         policy: HardeningPolicy | None = None,
     ) -> None:
-        self.docker_host = docker_host
-        self.python_image = python_image
-        self.node_image = node_image
-        self.whisper_model_host_path = whisper_model_host_path
-        # W28I-1235: enforced runtime hardening policy applied to every sandbox.
-        self.policy = policy or HardeningPolicy()
+        config = _sandbox_runtime_config()
+        self.docker_host = config.docker_host if docker_host is None else docker_host
+        self.python_image = config.python_image if python_image is None else python_image
+        self.node_image = config.node_image if node_image is None else node_image
+        self.whisper_model_host_path = (
+            config.whisper_model_host_path
+            if whisper_model_host_path is None
+            else whisper_model_host_path
+        )
+        # Enforced policy comes from the same typed authority and remains provider-owned.
+        self.policy = policy or policy_from_config(config.model_dump())
         self._active: dict[str, LocalDockerSandbox] = {}
 
     async def create(self, config: SandboxConfig, sandbox_id: str = "") -> LocalDockerSandbox:

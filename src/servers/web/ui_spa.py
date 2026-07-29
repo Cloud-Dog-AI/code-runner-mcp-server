@@ -9,12 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from cloud_dog_config import get_config
 from fastapi import FastAPI, HTTPException, Query, Request, Response as FastAPIResponse
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-
-_DEFAULT_UI_DIST = "ui/dist"
+from src.config.loader import load_runtime_config
 
 # Path prefixes that belong to the API surfaces (never served by the SPA).
 API_PREFIXES = (
@@ -124,15 +122,8 @@ def _public_origin(request: Request) -> str:
     ``request.base_url`` can be the internal hop. The SPA needs the public
     browser origin to avoid mixed-content API/MCP calls on HTTPS pages.
     """
-    # RULES §1.4.1: explicit public-origin override resolved via cloud_dog_config (no direct
-    # os.environ read). Maps to env CLOUD_DOG__CODE_RUNNER__PUBLIC_ORIGIN / defaults
-    # code_runner.public_origin. Tolerates config-not-loaded (e.g. a bare test app) by
-    # falling through to the forwarded request headers below — the same graceful behaviour
-    # the previous os.environ read had.
-    try:
-        explicit = str(get_config("code_runner.public_origin") or "").strip().rstrip("/")
-    except Exception:  # noqa: BLE001 — config not loaded; derive origin from headers
-        explicit = ""
+    # The optional public-origin is resolved through the validated service snapshot.
+    explicit = load_runtime_config().code_runner.public_origin.strip().rstrip("/")
     if explicit:
         return explicit
 
@@ -170,15 +161,8 @@ def _public_origin(request: Request) -> str:
     return f"{proto}://{host}".rstrip("/")
 
 
-def mount_spa(app: FastAPI, *, environment: str = "dev", app_version: str = "0.1.0") -> None:
-    def _cfg(key: str) -> object:
-        try:
-            return get_config(key)
-        except Exception:
-            return None
-
-    ui_dist = _cfg("CODE_RUNNER_UI_DIST") or _cfg("code_runner.ui_dist") or _DEFAULT_UI_DIST
-    dist = Path(str(ui_dist))
+def mount_spa(app: FastAPI, *, environment: str, app_version: str) -> None:
+    dist = Path(load_runtime_config().code_runner.ui_dist)
     assets = dist / "assets"
     if assets.is_dir():
         app.mount("/assets", StaticFiles(directory=str(assets)), name="ui-assets")
@@ -461,7 +445,7 @@ def mount_spa(app: FastAPI, *, environment: str = "dev", app_version: str = "0.1
     async def weba2a_agent_card(request: Request):
         await _authorize(request)
         from src.servers.a2a import agent_card
-        return await agent_card()
+        return await agent_card(request)
 
     @app.get("/weba2a/health", include_in_schema=False)
     async def weba2a_health(request: Request):

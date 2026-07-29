@@ -183,14 +183,7 @@ def parse_egress_config(cfg: Mapping | dict | None) -> EgressConfig:
 
 
 def load_egress_config() -> EgressConfig:
-    """Load the egress config via ``cloud_dog_config`` (deploy env / Vault / defaults).
+    """Load egress policy from the service's validated runtime snapshot."""
+    from src.config.loader import load_runtime_config
 
-    Never reads ``os.environ`` directly (RULES §1.4.1). Falls back to default-deny if the
-    config package is unavailable or the section is absent.
-    """
-    try:
-        from cloud_dog_config import get_config
-        raw = get_config("egress")
-    except Exception:  # noqa: BLE001 — absent config -> default-deny, never crash startup
-        raw = None
-    return parse_egress_config(raw if isinstance(raw, Mapping) else None)
+    return parse_egress_config(load_runtime_config().egress.model_dump())

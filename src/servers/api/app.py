@@ -40,11 +40,7 @@ from src.code_runner_server.openai_compat import router as openai_router, set_se
 from src.servers.auth import authorize_request, build_auth_runtime, install_auth_middleware
 from src.code_runner_server.generation import FakeCodeGenerator, LLMCodeGenerator
 from src.code_runner_server.execution import ExecutionOrchestrator
-from src.code_runner_server.sandbox.local_docker import (
-    LocalDockerSandboxProvider,
-    _DEFAULT_PYTHON_IMAGE,
-    _DEFAULT_NODE_IMAGE,
-)
+from src.code_runner_server.sandbox.local_docker import LocalDockerSandboxProvider
 from src.code_runner_server.sandbox.hardening import policy_from_config
 from src.code_runner_server.jobs import ExecutionJobCoordinator
 from src.code_runner_server.cache import ExecutionCache
@@ -56,59 +52,26 @@ from src.code_runner_server.db import (
     database_health,
     initialise_database,
 )
-from src.config.loader import get_platform_logging_config, get_service_config
-
-
-def _resolve_sandbox_image(configured: str, default: str) -> str:
-    """Resolve the sandbox runtime image to a HARDENED registry image.
-
-    The plain ``python:3.12-slim`` / ``node:20-slim`` and the never-built placeholder
-    ``code-runner-sandbox:*`` have a ROOT-owned ``/sandbox`` workdir, so the non-root
-    sandbox user (1000) cannot write its CWD or receive injected files (1207 file I/O).
-    The hardened ``code-sandbox-*`` registry images own ``/sandbox`` as ``sandbox:1000``.
-    Use the hardened default unless a real registry path is explicitly configured.
-    """
-    candidate = (configured or "").strip()
-    non_writable_workdir = {
-        "", "python:3.12-slim", "node:20-slim",
-        "code-runner-sandbox:python", "code-runner-sandbox:node",
-    }
-    if candidate in non_writable_workdir or candidate.startswith("<sandbox-registry>/"):
-        return default
-    return candidate
+from src.config.loader import get_platform_logging_config, load_runtime_config
 
 
 def _create_services() -> tuple:
     """Create generator, executor, job coordinator, and cache from config."""
-    try:
-        config = get_service_config(mask=False)
-    except Exception:
-        config = {}
+    runtime = load_runtime_config()
+    generation = runtime.generation
+    sandbox = runtime.sandbox
+    jobs = runtime.jobs
+    cache = runtime.cache
+    llm = runtime.llm
 
-    gen_config = config.get("generation", {})
-    sandbox_config = config.get("sandbox", {})
-    jobs_config = config.get("jobs", {})
-    cache_config = config.get("cache", {})
-
-    # NF1.6: LLM config resolved from cloud_dog_config (Vault dev.models.* in deploy env).
-    # get_service_config() omits the top-level `llm` section, so read it via get_config.
-    from cloud_dog_config import get_config as _cfg
-
-    def _llm(key: str, default: str = "") -> Any:
-        try:
-            value = _cfg(f"llm.{key}")
-        except Exception:
-            return default
-        return value if value is not None else default
-
-    llm_base_url = str(_llm("base_url") or gen_config.get("llm_base_url", "")).strip()
-    llm_model = str(_llm("model") or gen_config.get("llm_model", "")).strip()
-    llm_provider = (str(_llm("provider")).strip() or "ollama")
-    llm_fallback = str(_llm("fallback_base_url")).strip()
-    llm_api_key = str(_llm("api_key") or gen_config.get("llm_api_key", "")).strip()
-    llm_allow_fake = str(_llm("allow_fake_generator", "")).strip().lower() in {"1", "true", "yes"}
-    llm_temperature = float(gen_config.get("temperature", 0.2) or 0.2)
-    llm_timeout = float(_llm("timeout_seconds", "360") or 360)
+    llm_base_url = llm.base_url.strip()
+    llm_model = llm.model.strip()
+    llm_provider = llm.provider.strip()
+    llm_fallback = llm.fallback_base_url.strip()
+    llm_api_key = llm.api_key.strip()
+    llm_allow_fake = llm.allow_fake_generator
+    llm_temperature = generation.temperature
+    llm_timeout = llm.timeout_seconds
 
     if llm_base_url and llm_model:
         generator = LLMCodeGenerator(
@@ -135,12 +98,12 @@ def _create_services() -> tuple:
 
     # W28I-1235: enforced sandbox hardening policy (seccomp/no-new-privileges/cap-drop/
     # pids/ulimit/ipc/network=none + output leakage scan + image provenance + pre-exec gate).
-    hardening_policy = policy_from_config(sandbox_config)
+    hardening_policy = policy_from_config(sandbox.model_dump())
     provider = LocalDockerSandboxProvider(
-        docker_host=str(sandbox_config.get("docker_host", "")).strip(),
-        python_image=_resolve_sandbox_image(sandbox_config.get("python_image", ""), _DEFAULT_PYTHON_IMAGE),
-        node_image=_resolve_sandbox_image(sandbox_config.get("node_image", ""), _DEFAULT_NODE_IMAGE),
-        whisper_model_host_path=str(sandbox_config.get("whisper_model_host_path", "")).strip(),
+        docker_host=sandbox.docker_host,
+        python_image=sandbox.python_image,
+        node_image=sandbox.node_image,
+        whisper_model_host_path=sandbox.whisper_model_host_path,
         policy=hardening_policy,
     )
     executor = ExecutionOrchestrator(
@@ -149,9 +112,9 @@ def _create_services() -> tuple:
         redact_internal_hosts=hardening_policy.redact_internal_hosts,
     )
 
-    max_concurrent = int(sandbox_config.get("max_concurrent", 4))
-    jobs_db = str(jobs_config.get("database_url", "")).strip()
-    jobs_payload_max_bytes = int(jobs_config.get("payload_max_bytes", 5_242_880))
+    max_concurrent = sandbox.max_concurrent
+    jobs_db = jobs.database_url
+    jobs_payload_max_bytes = jobs.payload_max_bytes
     job_coordinator = ExecutionJobCoordinator(
         executor,
         max_concurrent=max_concurrent,
@@ -159,20 +122,17 @@ def _create_services() -> tuple:
         database_url=jobs_db,
     )
 
-    cache_enabled = cache_config.get("enabled", True)
-    cache_ttl = int(cache_config.get("ttl_seconds", 3600))
-    cache_backend = str(cache_config.get("backend", "sqlite")).strip()
-    execution_cache = ExecutionCache(ttl=cache_ttl, enabled=cache_enabled, backend=cache_backend)
+    execution_cache = ExecutionCache(
+        ttl=cache.ttl_seconds,
+        enabled=cache.enabled,
+        backend=cache.backend,
+    )
 
     return generator, executor, job_coordinator, execution_cache
 
 
 def create_api_app() -> FastAPI:
-    from cloud_dog_config import load_config
-    try:
-        load_config()
-    except Exception:
-        load_config(vault_enabled=False)
+    runtime = load_runtime_config()
     # NF1.8: structured logging via cloud_dog_logging
     setup_logging(get_platform_logging_config())
 
@@ -190,7 +150,7 @@ def create_api_app() -> FastAPI:
     # timing, timeout, health + /api/v1/version) instead of a bespoke FastAPI().
     app = create_app(
         title="Code Runner MCP Server — API",
-        version="0.1.0",
+        version=runtime.service.version,
         description="Sandboxed code generation and execution service.",
         api_prefix="/api/v1",
         enable_audit_logging=True,
@@ -201,11 +161,11 @@ def create_api_app() -> FastAPI:
 
     # NF1.5 / RULES §1.4: canonical authn/authz via cloud_dog_idam
     # AuthContextMiddleware (app-wide) + per-route authorization dependency.
-    from cloud_dog_config import get_config as _raw_config
     auth_runtime = build_auth_runtime(
-        admin_key=str(_raw_config("api_server.apikey") or "").strip(),
-        user_key=str(_raw_config("api_server.user_apikey") or "").strip(),
-        readonly_key=str(_raw_config("api_server.readonly_apikey") or "").strip(),
+        admin_key=runtime.api_server.apikey,
+        user_key=runtime.api_server.user_apikey,
+        readonly_key=runtime.api_server.readonly_apikey,
+        restricted_key=runtime.api_server.restricted_apikey,
     )
     install_auth_middleware(app, auth_runtime)
 
@@ -229,8 +189,8 @@ def create_api_app() -> FastAPI:
         return {
             "api_version": "v1",
             "application": "Code Runner MCP Server — API",
-            "version": "0.1.0",
-            "source_revision": str(_raw_config("service.source_revision") or "unknown"),
+            "version": runtime.service.version,
+            "source_revision": runtime.service.source_revision,
         }
 
     generator, executor, job_coordinator, execution_cache = _create_services()
@@ -244,13 +204,12 @@ def create_api_app() -> FastAPI:
     from src.code_runner_server.egress import EgressService
     from src.code_runner_server.egress.jobs import EgressJobCoordinator
 
-    try:
-        max_egress_concurrent = int(_raw_config("egress.max_concurrent") or 4)
-    except Exception:  # noqa: BLE001
-        max_egress_concurrent = 4
     egress_service = EgressService()
     try:
-        egress_jobs = EgressJobCoordinator(egress_service, max_concurrent=max_egress_concurrent)
+        egress_jobs = EgressJobCoordinator(
+            egress_service,
+            max_concurrent=runtime.egress.max_concurrent,
+        )
     except Exception:  # noqa: BLE001 — async path optional; sync egress still serves
         egress_jobs = None
     set_egress_services(service=egress_service, job_coordinator=egress_jobs)
@@ -277,12 +236,6 @@ def create_api_app() -> FastAPI:
     # W28I-1217: serve the apps/code-runner SPA from ui/dist (mounted last so API
     # routes take precedence; the SPA catch-all only serves unmatched browser routes).
     from src.servers.web.ui_spa import mount_spa
-    from cloud_dog_config import get_config as _cfg
-    # NF1.6 / RULES §1.4.1: the deploy-time environment selector is resolved via
-    # cloud_dog_config (no direct os.environ read). The deployment sets CLOUD_DOG_ENV, which
-    # cloud_dog_config picks up because the key is declared in defaults.yaml; it falls through
-    # to service.environment then "dev".
-    environment = str(_cfg("CLOUD_DOG_ENV") or _cfg("service.environment") or "dev")
-    mount_spa(app, environment=environment, app_version="0.1.0")
+    mount_spa(app, environment=runtime.environment, app_version=runtime.service.version)
 
     return app

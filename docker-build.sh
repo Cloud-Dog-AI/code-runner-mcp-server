@@ -184,16 +184,8 @@ fi
 
 # ── Build ────────────────────────────────────────────────────────
 # ── W28C-1719 publish-before-pin guard + build-provenance revision label (fail-closed) ──
-# The publish-before-pin guard resolves internal (cloud-dog-*) pins against the
-# single internal package index. It is an INTERNAL-only build-time check and its
-# scripts are deliberately absent from the public/boundary payload (they hardcode
-# the internal index host). When present (internal dev checkout) it still runs
-# fail-closed; when absent (public/anonymous build) it is skipped — the public
-# build resolves the closure from the configured public index instead.
 _PBP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-if [[ -x "${_PBP_DIR}/scripts/publish-before-pin-guard.sh" ]]; then
-  "${_PBP_DIR}/scripts/publish-before-pin-guard.sh" "${_PBP_DIR}" || exit $?
-fi
+"${_PBP_DIR}/scripts/publish-before-pin-guard.sh" "${_PBP_DIR}" || exit $?
 _PBP_REV="$(git -C "${_PBP_DIR}" rev-parse HEAD 2>/dev/null || echo unknown)"
 
 DOCKER_BUILDKIT=1 docker buildx build \

@@ -8,12 +8,11 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from cloud_dog_config import get_config, load_config
 from fastapi import HTTPException, Request, Response
 from http.cookies import SimpleCookie
+from src.config.loader import load_runtime_config
 
 COOKIE_NAME = "code_runner_session"
-DEFAULT_SESSION_TTL_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -29,45 +28,32 @@ class WebIdentity:
 _sessions: dict[str, dict[str, Any]] = {}
 
 
-def _cfg(key: str, default: str = "") -> str:
-    try:
-        value = get_config(key)
-    except Exception:
-        load_config(vault_enabled=False)
-        value = get_config(key)
-    return str(value if value is not None else default).strip()
-
-
 def _ttl_seconds() -> int:
-    raw = _cfg("web_server.session_ttl_seconds", str(DEFAULT_SESSION_TTL_SECONDS))
-    try:
-        return max(60, int(raw))
-    except ValueError:
-        return DEFAULT_SESSION_TTL_SECONDS
+    return max(60, load_runtime_config().web_server.session_ttl_seconds)
 
 
 def _identity(slot: str) -> WebIdentity | None:
-    api_key_key = {
-        "admin": "api_server.apikey",
-        "user": "api_server.user_apikey",
-        "readonly": "api_server.readonly_apikey",
-    }[slot]
+    runtime = load_runtime_config()
     role = {"admin": "code.admin", "user": "code.user", "readonly": "code.viewer"}[slot]
     user_id = {"admin": "code-admin", "user": "code-user", "readonly": "code-viewer"}[slot]
-    fallback_username = {"admin": "admin", "user": "operator", "readonly": "read-only"}[slot]
-
-    username = (
-        _cfg(f"web_login.{slot}.username")
-        or _cfg(f"web_server.{slot}_username")
-        or (_cfg("web_server.username") if slot == "admin" else "")
-        or fallback_username
-    )
-    password = (
-        _cfg(f"web_login.{slot}.password")
-        or _cfg(f"web_server.{slot}_password")
-        or (_cfg("web_server.password") if slot == "admin" else "")
-    )
-    api_key = _cfg(api_key_key)
+    identities = {
+        "admin": (
+            runtime.web_server.username,
+            runtime.web_server.password,
+            runtime.api_server.apikey,
+        ),
+        "user": (
+            runtime.web_server.user_username,
+            runtime.web_server.user_password,
+            runtime.api_server.user_apikey,
+        ),
+        "readonly": (
+            runtime.web_server.readonly_username,
+            runtime.web_server.readonly_password,
+            runtime.api_server.readonly_apikey,
+        ),
+    }
+    username, password, api_key = identities[slot]
     if not username or not password or not api_key:
         return None
     return WebIdentity(

@@ -1,15 +1,13 @@
 """cloud_dog_db runtime for code-runner-mcp-server (NF1.1).
 
-A single sync engine + session manager, initialised from cloud_dog_config /
-environment. SQLite locally (``./database/code_runner.db``), PostgreSQL in preprod
-(via ``CLOUD_DOG_DB__*`` / ``CLOUD_DOG__DB__*`` env). Schema is created via the
-ORM metadata; no bespoke persistence.
+A single sync engine + session manager, initialised only from the validated
+``cloud_dog_config`` runtime snapshot. Schema is created via the ORM metadata;
+no bespoke persistence.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from os import getenv
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -21,11 +19,12 @@ from sqlalchemy.engine import make_url
 from cloud_dog_db import DatabaseSettings, SyncSessionManager, build_sync_engine
 from cloud_dog_logging import get_logger
 
+from src.config.loader import load_runtime_config
+
 from .models import ExecutionRecord, GenerationProfile, PlatformBase, Session, Template
 
 logger = get_logger(__name__)
 
-_DEFAULT_SQLITE = "./database/code_runner.db"
 _LOCK = Lock()
 _RUNTIME: "DatabaseRuntime | None" = None
 
@@ -37,35 +36,12 @@ class DatabaseRuntime:
     session_manager: SyncSessionManager
 
 
-def _env(*names: str) -> str | None:
-    for name in names:
-        value = getenv(name, "").strip()
-        if value:
-            return value
-    return None
-
-
-def _settings_from_env() -> DatabaseSettings:
-    url = _env("CLOUD_DOG__DB__URL", "CLOUD_DOG_DB__URL", "CODE_RUNNER_DB_URL")
-    if url:
-        return DatabaseSettings(url=url)
-    payload: dict[str, Any] = {}
-    env_map = {
-        "dialect": ("CLOUD_DOG_DB__DIALECT", "CLOUD_DOG__DB__DIALECT"),
-        "driver": ("CLOUD_DOG_DB__DRIVER", "CLOUD_DOG__DB__DRIVER"),
-        "host": ("CLOUD_DOG_DB__HOST", "CLOUD_DOG__DB__HOST"),
-        "port": ("CLOUD_DOG_DB__PORT", "CLOUD_DOG__DB__PORT"),
-        "username": ("CLOUD_DOG_DB__USERNAME", "CLOUD_DOG__DB__USERNAME"),
-        "password": ("CLOUD_DOG_DB__PASSWORD", "CLOUD_DOG__DB__PASSWORD"),
-        "database": ("CLOUD_DOG_DB__DATABASE", "CLOUD_DOG__DB__DATABASE"),
-    }
-    for field, names in env_map.items():
-        value = _env(*names)
-        if value is not None:
-            payload[field] = value
-    if not payload:
-        payload = {"dialect": "sqlite", "database": _DEFAULT_SQLITE}
-    return DatabaseSettings.model_validate(payload)
+def _settings_from_runtime_config() -> DatabaseSettings:
+    """Build database settings solely from the validated service config."""
+    config = load_runtime_config().database
+    if config.url:
+        return DatabaseSettings(url=config.url)
+    return DatabaseSettings.model_validate(config.model_dump(exclude={"url"}))
 
 
 def _ensure_sqlite_dir(settings: DatabaseSettings) -> None:
@@ -86,7 +62,7 @@ def initialise_database(
     with _LOCK:
         if _RUNTIME is not None and not force:
             return _RUNTIME
-        settings = settings or _settings_from_env()
+        settings = settings or _settings_from_runtime_config()
         _ensure_sqlite_dir(settings)
         engine = build_sync_engine(settings)
         PlatformBase.metadata.create_all(

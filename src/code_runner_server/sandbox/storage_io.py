@@ -9,7 +9,9 @@ escape the configured output boundary.
 from __future__ import annotations
 
 import io
+import os
 import tarfile
+import tempfile
 
 from cloud_dog_storage import StorageBackend
 from cloud_dog_storage.factory import LocalStorage
@@ -23,7 +25,9 @@ class SandboxStorageIO:
     """Manages file import/export between platform storage and Docker sandbox."""
 
     def __init__(self, *, output_root: str = "", backend: StorageBackend | None = None) -> None:
-        self.output_root = output_root.rstrip("/") or "/tmp/code-runner-output"
+        self.output_root = output_root.rstrip("/") or os.path.join(
+            tempfile.gettempdir(), "code-runner-output"
+        )
         self._backend = backend or LocalStorage(root_path=self.output_root)
 
     @staticmethod

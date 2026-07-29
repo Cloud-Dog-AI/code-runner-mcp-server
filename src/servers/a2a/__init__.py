@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse
 
 from cloud_dog_logging import set_correlation_id
 
-from .agent_card import AGENT_CARD
+from .agent_card import AGENT_CARD, build_agent_card
 from ..mcp.tools import handle_tool_call
+from src.config.loader import load_runtime_config
 
 router = APIRouter(tags=["a2a"])
 
@@ -29,9 +30,21 @@ def _bind_inbound_correlation(request: Request) -> str:
     return cid
 
 
+def _public_origin(request: Request) -> str:
+    """Use typed public-origin config, otherwise the proxied request origin."""
+    configured = load_runtime_config().code_runner.public_origin.strip()
+    if configured:
+        return configured.rstrip("/")
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    if not host:
+        raise RuntimeError("A2A public origin is not configured and request host is absent")
+    return f"{proto}://{host}"
+
+
 @router.get("/.well-known/agent.json")
-async def agent_card():
-    return AGENT_CARD
+async def agent_card(request: Request):
+    return build_agent_card(_public_origin(request))
 
 
 @router.get("/a2a/health")
